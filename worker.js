@@ -1,6 +1,7 @@
 /**
  * ============================================================================
  * 👑 BAD_KING All-in-One God Cloudflare Panel, Multi-Location Engine & Sales Bot
+ * Version: v3.0 (Eventual Consistency Guard, Idempotency & Audit Log Edition)
  * Developer & Creator: Danial Shahraki (◆ BAD_KING ◆)
  * GitHub: https://github.com/badking-daniyal
  * Official Website & Support: https://badking.ir
@@ -20,7 +21,7 @@ const BRAND = {
 const encoder = new TextEncoder();
 
 // ============================================================================
-// 1. Storage Layer (Cloudflare KV + Fast Direct Indexes + Memory Fallback)
+// 1. Storage Layer (Cloudflare KV + Revision Versioning + Memory Fallback)
 // ============================================================================
 const MEMORY_STORE = new Map();
 
@@ -65,7 +66,69 @@ async function kvDel(env, key) {
 }
 
 // ============================================================================
-// 2. Crypto, Auth & Security Helpers
+// 2. Consistency Guard, Idempotency Lock & Audit Logger
+// ============================================================================
+async function acquireActionLock(env, lockKey, ttlMs = 15000) {
+  const key = `lock:${lockKey}`;
+  const existing = await kvGetJson(env, key, null);
+  const now = Date.now();
+  if (existing && Number(existing.expiresAt || 0) > now) {
+    return false;
+  }
+  await kvPutJson(env, key, { lockedAt: now, expiresAt: now + ttlMs });
+  return true;
+}
+
+async function releaseActionLock(env, lockKey) {
+  await kvDel(env, `lock:${lockKey}`);
+}
+
+async function isDuplicateRequest(env, reqId) {
+  if (!reqId) return false;
+  const key = `idem:${reqId}`;
+  const seen = await kvGetRaw(env, key);
+  if (seen) return true;
+  await kvPutRaw(env, key, String(Math.floor(Date.now() / 1000)));
+  return false;
+}
+
+async function appendAuditLog(env, actor, action, details = "") {
+  const entry = {
+    id: randomId("aud"),
+    actor: String(actor || "system"),
+    action: String(action || ""),
+    details: String(details || ""),
+    at: new Date().toISOString(),
+  };
+  const logs = (await kvGetJson(env, "audit:logs", [])) || [];
+  logs.unshift(entry);
+  await kvPutJson(env, "audit:logs", logs.slice(0, 150));
+}
+
+async function createAutoSnapshot(env, reason = "auto") {
+  const settings = { ...defaultSettings(), ...(await kvGetJson(env, "settings", {})) };
+  const locations = (await kvGetJson(env, "locations", null)) || defaultLocations();
+  const plans = (await kvGetJson(env, "plans", null)) || defaultPlans();
+  const coupons = (await kvGetJson(env, "coupons", [])) || [];
+  const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0, rev: 0 })) || {
+    totalSalesToman: 0,
+    totalOrders: 0,
+    rev: 0,
+  };
+  const snap = {
+    id: randomId("snap"),
+    reason,
+    createdAt: new Date().toISOString(),
+    data: { settings, locations, plans, coupons, stats },
+  };
+  const snaps = (await kvGetJson(env, "snapshots:list", [])) || [];
+  snaps.unshift(snap);
+  await kvPutJson(env, "snapshots:list", snaps.slice(0, 10));
+  return snap;
+}
+
+// ============================================================================
+// 3. Crypto, Auth & Security Helpers
 // ============================================================================
 async function sha256Hex(str) {
   const buf = await crypto.subtle.digest("SHA-256", encoder.encode(String(str)));
@@ -131,7 +194,7 @@ function escapeHtml(str) {
 }
 
 // ============================================================================
-// 3. Default Settings, Multi-Locations & Plans (Pasargad + God Features)
+// 4. Default Settings, Multi-Locations & Plans (Pasargad + God Features)
 // ============================================================================
 function defaultLocations() {
   return [
@@ -151,12 +214,12 @@ function defaultLocations() {
 function defaultSettings() {
   return {
     adminUser: "admin",
-    adminPassHash: "", // Empty on first run -> default password is "admin" until changed
-    sessionSecret: "bk_sec_2026_god_panel",
+    adminPassHash: "",
+    sessionSecret: "bk_sec_2026_god_panel_v3",
     cfToken: "",
     cfAccountId: "",
     cfZoneId: "",
-    botPlatform: "bale", // "bale" | "telegram"
+    botPlatform: "bale",
     botToken: "",
     ownerId: "",
     subAdmins: [],
@@ -171,8 +234,8 @@ function defaultSettings() {
     defaultPort: 443,
     defaultWgPort: 51820,
     defaultOvpnPort: 1194,
-    defaultTransport: "ws", // ws | grpc | tcp | xhttp
-    defaultSecurity: "tls", // tls | reality | none
+    defaultTransport: "ws",
+    defaultSecurity: "tls",
     defaultPath: "/",
     defaultSni: "badking.ir",
     defaultFingerprint: "chrome",
@@ -237,7 +300,7 @@ function formatToman(num) {
 }
 
 // ============================================================================
-// 4. Cloudflare Token Verification
+// 5. Cloudflare Token Verification
 // ============================================================================
 async function verifyCloudflareToken(token) {
   const clean = String(token || "").trim();
@@ -260,7 +323,7 @@ async function verifyCloudflareToken(token) {
 }
 
 // ============================================================================
-// 5. Multi-Location & Port-Configurable Service Generator
+// 6. Multi-Location & Port-Configurable Service Generator
 // ============================================================================
 function renderTemplateString(tpl, vars) {
   let out = String(tpl || "");
@@ -352,7 +415,7 @@ function generateServiceConfig({
     maxIps: Number(maxIps || settings.maxIpsPerUser || 2),
     totalBytes,
     usedBytes: 0,
-    status: "active", // active | disabled | expired
+    status: "active",
     createdAt: nowSec,
     expireAt: expireSec,
     configText,
@@ -361,7 +424,7 @@ function generateServiceConfig({
 }
 
 // ============================================================================
-// 6. God Subscription Engine (Multi-Location Expansion + Client Headers)
+// 7. God Subscription Engine (Multi-Location Expansion + Client Headers)
 // ============================================================================
 function expandOrderNodes(ord, settings, locations) {
   if (!ord || ord.status === "disabled") return [];
@@ -384,7 +447,6 @@ function expandOrderNodes(ord, settings, locations) {
     ];
   }
 
-  // If locationId === "all", generate a node for every active V2Ray location!
   const targetLocs =
     ord.locationId === "all"
       ? activeLocs.filter((l) => (l.protocols || ["v2ray"]).includes("v2ray"))
@@ -505,7 +567,7 @@ function buildGodSubscription({ user, orders, settings, locations, origin }) {
 }
 
 // ============================================================================
-// 7. User Record Helpers (Fast O(1) SubToken Lookup)
+// 8. User Record Helpers & Atomic-Style Ledger Mutations
 // ============================================================================
 async function getUserRecord(env, userId, fromObj = {}) {
   const idStr = String(userId);
@@ -518,6 +580,7 @@ async function getUserRecord(env, userId, fromObj = {}) {
       firstName: fromObj.first_name || "کاربر",
       username: fromObj.username || "",
       walletToman: 0,
+      ledgerCount: 0,
       subToken,
       banned: false,
       state: null,
@@ -532,7 +595,6 @@ async function getUserRecord(env, userId, fromObj = {}) {
       await kvPutJson(env, "users:index", index);
     }
   } else if (user.subToken) {
-    // Ensure reverse index exists
     const mapped = await kvGetRaw(env, `subtoken:${user.subToken}`);
     if (!mapped) await kvPutRaw(env, `subtoken:${user.subToken}`, idStr);
   }
@@ -546,6 +608,41 @@ async function saveUserRecord(env, user) {
   }
 }
 
+async function adjustUserWalletSafe(env, userId, deltaToman, reason = "adjust") {
+  const lockOk = await acquireActionLock(env, `wallet:${userId}`, 12000);
+  if (!lockOk) {
+    return { ok: false, error: "تراکنش هم‌زمان در حال انجام است؛ چند ثانیه دیگر تلاش کنید." };
+  }
+  try {
+    const user = await getUserRecord(env, userId);
+    const current = Number(user.walletToman || 0);
+    const delta = Number(deltaToman || 0);
+    const next = current + delta;
+    if (next < 0) {
+      return { ok: false, error: "موجودی کیف پول کافی نیست." };
+    }
+    user.walletToman = next;
+    user.ledgerCount = Number(user.ledgerCount || 0) + 1;
+    await saveUserRecord(env, user);
+
+    const tx = {
+      id: randomId("tx"),
+      userId: String(userId),
+      deltaToman: delta,
+      balanceAfter: next,
+      reason,
+      at: Math.floor(Date.now() / 1000),
+    };
+    const txs = (await kvGetJson(env, `txs:${userId}`, [])) || [];
+    txs.unshift(tx);
+    await kvPutJson(env, `txs:${userId}`, txs.slice(0, 60));
+
+    return { ok: true, user, tx };
+  } finally {
+    await releaseActionLock(env, `wallet:${userId}`);
+  }
+}
+
 async function getUserBySubToken(env, subToken) {
   const clean = String(subToken || "").trim();
   if (!clean) return null;
@@ -554,7 +651,6 @@ async function getUserBySubToken(env, subToken) {
     const u = await kvGetJson(env, `user:${uid}`, null);
     if (u && u.subToken === clean) return u;
   }
-  // Fallback scan
   const usersIdx = (await kvGetJson(env, "users:index", [])) || [];
   for (const id of usersIdx) {
     const u = await kvGetJson(env, `user:${id}`, null);
@@ -567,7 +663,7 @@ async function getUserBySubToken(env, subToken) {
 }
 
 // ============================================================================
-// 8. Bale & Telegram Unified Bot Adapter + Full God Sales Bot
+// 9. Bale & Telegram Unified Bot Adapter + Full God Sales Bot
 // ============================================================================
 function getBotApiBase(platform, token) {
   return platform === "telegram" ? `https://api.telegram.org/bot${token}` : `https://tapi.bale.ai/bot${token}`;
@@ -682,6 +778,11 @@ function godPanelMenu(origin) {
 async function handleBotUpdate(env, update, origin) {
   const settings = { ...defaultSettings(), ...(await kvGetJson(env, "settings", {})) };
   if (!settings.botToken) return;
+
+  const updateKey = update?.update_id ? `upd:${settings.botPlatform}:${update.update_id}` : null;
+  if (updateKey && (await isDuplicateRequest(env, updateKey))) {
+    return;
+  }
 
   const msg = update.message;
   const cb = update.callback_query;
@@ -815,10 +916,11 @@ async function handleBotUpdate(env, update, origin) {
         ? Math.max(0, Math.round(plan.priceToman * (1 - discount.percent / 100)))
         : plan.priceToman;
 
-      if (Number(user.walletToman || 0) < finalPrice) {
+      const chargeRes = await adjustUserWalletSafe(env, user.id, -finalPrice, `buy:${plan.id}`);
+      if (!chargeRes.ok) {
         await botCall(settings, "sendMessage", {
           chat_id: chatId,
-          text: `⚠️ موجودی کیف پول کافی نیست!\n• مبلغ بسته: **${formatToman(finalPrice)}**\n• موجودی شما: **${formatToman(user.walletToman)}**`,
+          text: `⚠️ ${chargeRes.error}\n• مبلغ بسته: **${formatToman(finalPrice)}**\n• موجودی شما: **${formatToman(user.walletToman)}**`,
           reply_markup: inlineKeyboard([
             [{ text: "💳 شارژ کیف پول", callback_data: "menu:deposit" }],
             [{ text: "🔙 بازگشت", callback_data: "menu:home" }],
@@ -827,7 +929,7 @@ async function handleBotUpdate(env, update, origin) {
         return;
       }
 
-      user.walletToman = Number(user.walletToman) - finalPrice;
+      const freshUser = chargeRes.user;
       if (discount) {
         const coupons = (await kvGetJson(env, "coupons", [])) || [];
         const cIdx = coupons.findIndex((c) => c.code === discount.code);
@@ -835,14 +937,14 @@ async function handleBotUpdate(env, update, origin) {
           coupons[cIdx].usesLeft -= 1;
           await kvPutJson(env, "coupons", coupons);
         }
-        delete user.tempData.activeCoupon;
+        if (freshUser.tempData) delete freshUser.tempData.activeCoupon;
+        await saveUserRecord(env, freshUser);
       }
-      await saveUserRecord(env, user);
 
       const orderId = randomId("ord");
       const generated = generateServiceConfig({
         protocol: plan.protocol,
-        customName: `${user.firstName || "user"}-${orderId.slice(-4)}`,
+        customName: `${freshUser.firstName || "user"}-${orderId.slice(-4)}`,
         gb: plan.gb,
         days: plan.days,
         maxIps: plan.maxIps || settings.maxIpsPerUser,
@@ -852,24 +954,26 @@ async function handleBotUpdate(env, update, origin) {
         orderId,
       });
 
-      const userOrders = (await kvGetJson(env, `orders:${user.id}`, [])) || [];
+      const userOrders = (await kvGetJson(env, `orders:${freshUser.id}`, [])) || [];
       userOrders.push(generated);
-      await kvPutJson(env, `orders:${user.id}`, userOrders);
+      await kvPutJson(env, `orders:${freshUser.id}`, userOrders);
 
-      const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0 })) || {
+      const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0, rev: 0 })) || {
         totalSalesToman: 0,
         totalOrders: 0,
+        rev: 0,
       };
       stats.totalSalesToman += finalPrice;
       stats.totalOrders += 1;
+      stats.rev = Number(stats.rev || 0) + 1;
       await kvPutJson(env, "stats", stats);
 
-      const subUrl = `${origin}/sub/${user.subToken}`;
-      const webSubUrl = `${origin}/sub/${user.subToken}/web`;
+      const subUrl = `${origin}/sub/${freshUser.subToken}`;
+      const webSubUrl = `${origin}/sub/${freshUser.subToken}/web`;
       await botCall(settings, "sendMessage", {
         chat_id: chatId,
-        text: `✅ **خرید موفق! کانفیگ شما آماده است:**\n\n• سرویس: \`${generated.configName}\`\n• لوکیشن: **${generated.locationLabel}**\n• پروتکل: **${generated.protocol.toUpperCase()}** | پورت: \`${generated.port}\`\n• حجم: **${generated.gb}GB** | اعتبار: **${generated.days} روز**\n• موجودی جدید: **${formatToman(user.walletToman)}**\n\n🔗 **لینک ساب گاد (کلاینت‌ها):**\n\`${subUrl}\`\n\n🖥 **لینک ساب وب گرافیکی:**\n${webSubUrl}\n\n📄 **کانفیگ مستقیم:**\n\`\`\`\n${generated.configText}\n\`\`\``,
-        reply_markup: mainUserMenu(user, settings, origin),
+        text: `✅ **خرید موفق! کانفیگ شما آماده است:**\n\n• سرویس: \`${generated.configName}\`\n• لوکیشن: **${generated.locationLabel}**\n• پروتکل: **${generated.protocol.toUpperCase()}** | پورت: \`${generated.port}\`\n• حجم: **${generated.gb}GB** | اعتبار: **${generated.days} روز**\n• موجودی جدید: **${formatToman(freshUser.walletToman)}**\n\n🔗 **لینک ساب گاد (کلاینت‌ها):**\n\`${subUrl}\`\n\n🖥 **لینک ساب وب گرافیکی:**\n${webSubUrl}\n\n📄 **کانفیگ مستقیم:**\n\`\`\`\n${generated.configText}\n\`\`\``,
+        reply_markup: mainUserMenu(freshUser, settings, origin),
       });
       return;
     }
@@ -897,41 +1001,51 @@ async function handleBotUpdate(env, update, origin) {
       return;
     }
 
-    // ==================== ADMIN RECEIPT APPROVAL ====================
+    // ==================== ADMIN RECEIPT APPROVAL (LOCKED) ====================
     if (data.startsWith("receipt:approve:") || data.startsWith("receipt:reject:")) {
       if (!isAdmin(settings, userId)) return;
       const isApprove = data.startsWith("receipt:approve:");
       const receiptId = data.split(":")[2];
-      const receipt = await kvGetJson(env, `receipt:${receiptId}`, null);
-      if (!receipt || receipt.status !== "pending") {
-        await botCall(settings, "sendMessage", { chat_id: chatId, text: "⚠️ این رسید قبلاً بررسی شده است." });
+      const lockOk = await acquireActionLock(env, `receipt:${receiptId}`, 12000);
+      if (!lockOk) {
+        await botCall(settings, "sendMessage", { chat_id: chatId, text: "⚠️ این رسید در حال پردازش است." });
         return;
       }
+      try {
+        const receipt = await kvGetJson(env, `receipt:${receiptId}`, null);
+        if (!receipt || receipt.status !== "pending") {
+          await botCall(settings, "sendMessage", { chat_id: chatId, text: "⚠️ این رسید قبلاً بررسی شده است." });
+          return;
+        }
 
-      receipt.status = isApprove ? "approved" : "rejected";
-      receipt.reviewedBy = userId;
-      receipt.reviewedAt = Math.floor(Date.now() / 1000);
-      await kvPutJson(env, `receipt:${receiptId}`, receipt);
+        receipt.status = isApprove ? "approved" : "rejected";
+        receipt.reviewedBy = userId;
+        receipt.reviewedAt = Math.floor(Date.now() / 1000);
+        await kvPutJson(env, `receipt:${receiptId}`, receipt);
 
-      const targetUser = await getUserRecord(env, receipt.userId);
-      if (isApprove) {
-        targetUser.walletToman = Number(targetUser.walletToman || 0) + Number(receipt.amountToman || 0);
-        await saveUserRecord(env, targetUser);
-        await botCall(settings, "sendMessage", {
-          chat_id: targetUser.id,
-          text: `✅ **رسید شما تایید شد!**\n• مبلغ شارژ: **${formatToman(receipt.amountToman)}**\n• موجودی جدید: **${formatToman(targetUser.walletToman)}**`,
-          reply_markup: mainUserMenu(targetUser, settings, origin),
-        });
-        await botCall(settings, "sendMessage", {
-          chat_id: chatId,
-          text: `✅ رسید \`${receiptId}\` تایید شد و **${formatToman(receipt.amountToman)}** به کیف پول \`${targetUser.id}\` اضافه شد.`,
-        });
-      } else {
-        await botCall(settings, "sendMessage", {
-          chat_id: targetUser.id,
-          text: `❌ **رسید پرداخت شما رد شد.**\nپشتیبانی: ${BRAND.website}`,
-        });
-        await botCall(settings, "sendMessage", { chat_id: chatId, text: `❌ رسید \`${receiptId}\` رد شد.` });
+        const targetUser = await getUserRecord(env, receipt.userId);
+        if (isApprove) {
+          const adj = await adjustUserWalletSafe(env, targetUser.id, Number(receipt.amountToman || 0), `receipt:${receiptId}`);
+          await appendAuditLog(env, `admin:${userId}`, "approve_receipt", `${receiptId} -> ${targetUser.id} (+${receipt.amountToman})`);
+          await botCall(settings, "sendMessage", {
+            chat_id: targetUser.id,
+            text: `✅ **رسید شما تایید شد!**\n• مبلغ شارژ: **${formatToman(receipt.amountToman)}**\n• موجودی جدید: **${formatToman(adj.user?.walletToman || 0)}**`,
+            reply_markup: mainUserMenu(adj.user || targetUser, settings, origin),
+          });
+          await botCall(settings, "sendMessage", {
+            chat_id: chatId,
+            text: `✅ رسید \`${receiptId}\` تایید شد و **${formatToman(receipt.amountToman)}** به کیف پول \`${targetUser.id}\` اضافه شد.`,
+          });
+        } else {
+          await appendAuditLog(env, `admin:${userId}`, "reject_receipt", `${receiptId} -> ${targetUser.id}`);
+          await botCall(settings, "sendMessage", {
+            chat_id: targetUser.id,
+            text: `❌ **رسید پرداخت شما رد شد.**\nپشتیبانی: ${BRAND.website}`,
+          });
+          await botCall(settings, "sendMessage", { chat_id: chatId, text: `❌ رسید \`${receiptId}\` رد شد.` });
+        }
+      } finally {
+        await releaseActionLock(env, `receipt:${receiptId}`);
       }
       return;
     }
@@ -1019,12 +1133,14 @@ async function handleBotUpdate(env, update, origin) {
 
       if (data.startsWith("god:del_plan:")) {
         const pid = data.replace("god:del_plan:", "");
+        await createAutoSnapshot(env, "bot_delete_plan");
         let plans = (await kvGetJson(env, "plans", null)) || defaultPlans();
         plans = plans.filter((p) => p.id !== pid);
         await kvPutJson(env, "plans", plans);
+        await appendAuditLog(env, `admin:${userId}`, "delete_plan", pid);
         await botCall(settings, "sendMessage", {
           chat_id: chatId,
-          text: "✅ بسته حذف شد.",
+          text: "✅ بسته حذف شد (بکاپ خودکار پیش از حذف ذخیره گردید).",
           reply_markup: godPanelMenu(origin),
         });
         return;
@@ -1070,13 +1186,14 @@ async function handleBotUpdate(env, update, origin) {
       if (data === "god:stats") {
         const usersIdx = (await kvGetJson(env, "users:index", [])) || [];
         const locs = (await kvGetJson(env, "locations", null)) || defaultLocations();
-        const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0 })) || {
+        const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0, rev: 0 })) || {
           totalSalesToman: 0,
           totalOrders: 0,
+          rev: 0,
         };
         await botCall(settings, "sendMessage", {
           chat_id: chatId,
-          text: `📊 **آمار لحظه‌ای ${BRAND.name}**\n\n• کاربران کل: **${usersIdx.length}** نفر\n• لوکیشن‌های فعال: **${locs.filter((l) => l.active).length}**\n• سفارش‌های ثبت‌شده: **${stats.totalOrders}**\n• مجموع فروش: **${formatToman(stats.totalSalesToman)}**`,
+          text: `📊 **آمار لحظه‌ای ${BRAND.name}**\n\n• کاربران کل: **${usersIdx.length}** نفر\n• لوکیشن‌های فعال: **${locs.filter((l) => l.active).length}**\n• سفارش‌های ثبت‌شده: **${stats.totalOrders}**\n• مجموع فروش: **${formatToman(stats.totalSalesToman)}**\n• نسخه دیتای آمار (Rev): \`${stats.rev || 0}\``,
           reply_markup: godPanelMenu(origin),
         });
         return;
@@ -1164,8 +1281,10 @@ async function handleBotUpdate(env, update, origin) {
       };
       await kvPutJson(env, `receipt:${receiptId}`, receiptObj);
       const rIdx = (await kvGetJson(env, "receipts:index", [])) || [];
-      rIdx.unshift(receiptId);
-      await kvPutJson(env, "receipts:index", rIdx.slice(0, 200));
+      if (!rIdx.includes(receiptId)) {
+        rIdx.unshift(receiptId);
+        await kvPutJson(env, "receipts:index", rIdx.slice(0, 200));
+      }
 
       user.state = null;
       delete user.tempData.pendingDepositAmount;
@@ -1239,6 +1358,7 @@ async function handleBotUpdate(env, update, origin) {
           vip: true,
         });
         await kvPutJson(env, "locations", locs);
+        await appendAuditLog(env, `admin:${userId}`, "add_location", `${name} (${host}:${portStr || settings.defaultPort})`);
         user.state = null;
         await saveUserRecord(env, user);
         await botCall(settings, "sendMessage", {
@@ -1251,16 +1371,18 @@ async function handleBotUpdate(env, update, origin) {
 
       if (user.state === "god_set_ports") {
         const [h, p1, p2, p3] = text.split("|").map((s) => s.trim());
+        await createAutoSnapshot(env, "bot_set_ports");
         if (h) settings.defaultHost = h;
         if (p1) settings.defaultPort = Number(p1) || 443;
         if (p2) settings.defaultWgPort = Number(p2) || 51820;
         if (p3) settings.defaultOvpnPort = Number(p3) || 1194;
         await kvPutJson(env, "settings", settings);
+        await appendAuditLog(env, `admin:${userId}`, "set_ports", `${h || settings.defaultHost}`);
         user.state = null;
         await saveUserRecord(env, user);
         await botCall(settings, "sendMessage", {
           chat_id: chatId,
-          text: "✅ هاست و پورت‌های سیستم به‌روزرسانی شدند.",
+          text: "✅ هاست و پورت‌های سیستم به‌روزرسانی شدند (بکاپ خودکار ذخیره شد).",
           reply_markup: godPanelMenu(origin),
         });
         return;
@@ -1270,14 +1392,15 @@ async function handleBotUpdate(env, update, origin) {
         const [tid, amtStr] = text.split("|").map((s) => s.trim());
         const delta = Number(amtStr);
         if (!tid || isNaN(delta)) return;
-        const tUser = await getUserRecord(env, tid);
-        tUser.walletToman = Math.max(0, Number(tUser.walletToman || 0) + delta);
-        await saveUserRecord(env, tUser);
+        const adj = await adjustUserWalletSafe(env, tid, delta, `god_bot:${userId}`);
+        await appendAuditLog(env, `admin:${userId}`, "wallet_edit", `${tid} (${delta})`);
         user.state = null;
         await saveUserRecord(env, user);
         await botCall(settings, "sendMessage", {
           chat_id: chatId,
-          text: `✅ موجودی کاربر \`${tid}\` به **${formatToman(tUser.walletToman)}** تغییر کرد.`,
+          text: adj.ok
+            ? `✅ موجودی کاربر \`${tid}\` به **${formatToman(adj.user.walletToman)}** تغییر کرد.`
+            : `⚠️ ${adj.error}`,
           reply_markup: godPanelMenu(origin),
         });
         return;
@@ -1398,6 +1521,7 @@ async function handleBotUpdate(env, update, origin) {
         const userOrders = (await kvGetJson(env, `orders:${targetUser.id}`, [])) || [];
         userOrders.push(generated);
         await kvPutJson(env, `orders:${targetUser.id}`, userOrders);
+        await appendAuditLog(env, `admin:${userId}`, "issue_service", `${targetUser.id} -> ${generated.configName}`);
 
         const subUrl = `${origin}/sub/${targetUser.subToken}`;
         const webSubUrl = `${origin}/sub/${targetUser.subToken}/web`;
@@ -1420,7 +1544,7 @@ async function handleBotUpdate(env, update, origin) {
 }
 
 // ============================================================================
-// 9. Graphical Web Subscription Portal (/sub/<token>/web)
+// 10. Graphical Web Subscription Portal (/sub/<token>/web)
 // ============================================================================
 function renderWebSubHtml({ user, subData, settings, locations, plans, origin }) {
   const subUrl = `${origin}/sub/${user.subToken}`;
@@ -1674,7 +1798,7 @@ function renderWebSubHtml({ user, subData, settings, locations, plans, origin })
       const r = await fetch('/api/sub-portal/buy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subToken: SUB_TOKEN, planId })
+        body: JSON.stringify({ subToken: SUB_TOKEN, planId, reqId: 'webbuy_' + Date.now() + '_' + Math.random().toString(36).slice(2,7) })
       });
       const d = await r.json();
       if (d.ok) {
@@ -1691,7 +1815,7 @@ function renderWebSubHtml({ user, subData, settings, locations, plans, origin })
       const r = await fetch('/api/sub-portal/deposit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subToken: SUB_TOKEN, amount, refCode })
+        body: JSON.stringify({ subToken: SUB_TOKEN, amount, refCode, reqId: 'webdep_' + Date.now() + '_' + Math.random().toString(36).slice(2,7) })
       });
       const d = await r.json();
       notify(d.ok ? '✅ رسید شما ثبت شد و برای مدیریت ارسال گردید.' : '❌ ' + (d.error || 'خطا'));
@@ -1702,7 +1826,7 @@ function renderWebSubHtml({ user, subData, settings, locations, plans, origin })
 }
 
 // ============================================================================
-// 10. Admin Login Page + Full Graphical God Admin Dashboard & Code Studio
+// 11. Admin Login Page + Full Graphical God Admin Dashboard & Code Studio
 // ============================================================================
 function renderLoginHtml(errorMsg = "") {
   return `<!doctype html>
@@ -1743,16 +1867,7 @@ function renderLoginHtml(errorMsg = "") {
 </html>`;
 }
 
-function renderAdminGodDashboard({ settings, locations, plans, coupons, users, receipts, stats, origin }) {
-  const safeSettings = {
-    ...settings,
-    cfToken: "",
-    botToken: "",
-    adminPassHash: "",
-    hasCfToken: Boolean(settings.cfToken),
-    hasBotToken: Boolean(settings.botToken),
-  };
-
+function renderAdminGodDashboard({ settings, locations, plans, coupons, users, receipts, stats, snapshots, auditLogs, origin }) {
   return `<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
@@ -1795,7 +1910,6 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th, td { padding:10px; border-bottom:1px solid var(--border); text-align:right; }
     th { color:var(--cyan); font-size:12px; }
-    /* God Code Studio Styles */
     .studio-wrap { display:grid; grid-template-columns:1.2fr 1fr; gap:16px; }
     .editor-box { background:#07080d; border:1px solid #2a324d; border-radius:14px; overflow:hidden; }
     .editor-bar { background:#121626; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid #232a42; }
@@ -1811,8 +1925,8 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
 <body>
   <aside class="side">
     <div class="logo">
-      <b>👑 BAD_KING GOD PANEL</b>
-      <span>نسخه یکپارچه کلادفلر + پاسارگاد + ربات</span>
+      <b>👑 BAD_KING GOD PANEL v3</b>
+      <span>نسخه پایدار کلادفلر + پاسارگاد + ربات</span>
     </div>
     <button class="nav active" onclick="goPage('overview',this)">📊 داشبورد و آمار کلی</button>
     <button class="nav" onclick="goPage('studio',this)">💻 صفحه برنامه‌نویسی گاد (Studio)</button>
@@ -1821,14 +1935,14 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
     <button class="nav" onclick="goPage('users',this)">👥 مدیریت کاربران و ساب‌ها</button>
     <button class="nav" onclick="goPage('plans',this)">📦 بسته‌ها، تخفیف و رسیدها</button>
     <button class="nav" onclick="goPage('bot',this)">🤖 ربات بله/تلگرام و کلادفلر</button>
-    <button class="nav" onclick="goPage('backup',this)">💾 بکاپ و بازیابی (JSON)</button>
+    <button class="nav" onclick="goPage('backup',this)">💾 بکاپ خودکار، بازیابی و لاگ</button>
     <a class="nav" href="/logout" style="color:var(--pink);text-decoration:none;margin-top:auto">🚪 خروج امن از پنل</a>
   </aside>
 
   <main class="main">
     <div class="topbar">
       <div>
-        <strong style="color:var(--green)">پنل مدیریت فول‌گاد BAD_KING</strong>
+        <strong style="color:var(--green)">پنل مدیریت فول‌گاد BAD_KING (v3.0)</strong>
         <span style="font-size:12px;color:var(--muted);margin-right:10px">توسعه‌دهنده: ${BRAND.developer}</span>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2041,7 +2155,7 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
             <input id="setPath" value="${escapeHtml(settings.defaultPath)}" />
           </div>
         </div>
-        <button class="btn btn-green" onclick="saveNetworkSettings()">💾 ذخیره پورت‌ها و تنظیمات شبکه</button>
+        <button class="btn btn-green" onclick="saveNetworkSettings()">💾 ذخیره پورت‌ها و تنظیمات شبکه (با بکاپ خودکار)</button>
       </div>
     </section>
 
@@ -2175,15 +2289,63 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
       </div>
     </section>
 
-    <!-- PAGE 8: BACKUP & RESTORE -->
+    <!-- PAGE 8: BACKUP, AUTO SNAPSHOTS & AUDIT LOG -->
     <section id="page-backup" class="page">
-      <div class="card">
-        <h2>💾 پشتیبان‌گیری و بازیابی کامل دیتابیس (JSON Backup / Restore)</h2>
-        <p style="font-size:13px;color:var(--muted)">از کل تنظیمات، لوکیشن‌ها، بسته‌ها و کدهای تخفیف خروجی JSON بگیرید یا فایل بکاپ را بازیابی کنید.</p>
-        <button class="btn btn-green" onclick="downloadBackup()">⬇️ دانلود فایل بکاپ کامل (JSON)</button>
-        <label style="margin-top:16px">بازیابی از متن JSON:</label>
-        <textarea id="restoreJson" style="min-height:140px;font-family:monospace;direction:ltr" placeholder='{"settings":...}'></textarea>
-        <button class="btn btn-pink" onclick="restoreBackup()">♻️ بازیابی اطلاعات</button>
+      <div class="grid2">
+        <div class="card">
+          <h2>💾 بکاپ دستی، اسنپ‌شات خودکار و بازیابی</h2>
+          <button class="btn btn-green" onclick="createManualSnapshot()">📸 ایجاد اسنپ‌شات فوری در KV</button>
+          <button class="btn btn-purple" onclick="downloadBackup()">⬇️ دانلود فایل بکاپ کامل (JSON)</button>
+          <label style="margin-top:14px">بازیابی از متن JSON:</label>
+          <textarea id="restoreJson" style="min-height:110px;font-family:monospace;direction:ltr" placeholder='{"settings":...}'></textarea>
+          <button class="btn btn-pink" onclick="restoreBackup()">♻️ بازیابی اطلاعات</button>
+
+          <h3 style="font-size:14px;color:var(--cyan);margin-top:18px">اسنپ‌شات‌های ذخیره‌شده (${snapshots.length}):</h3>
+          <table>
+            <thead><tr><th>شناسه و دلیل</th><th>زمان</th><th>بازیابی</th></tr></thead>
+            <tbody>
+              ${
+                snapshots.length
+                  ? snapshots
+                      .map(
+                        (s) => `
+                <tr>
+                  <td><code>${escapeHtml(s.id)}</code> <span style="color:var(--muted)">(${escapeHtml(s.reason)})</span></td>
+                  <td style="font-size:11px">${escapeHtml(s.createdAt)}</td>
+                  <td><button class="btn btn-dark" style="margin:0;padding:4px 8px" onclick="restoreSnapshotId('${escapeHtml(s.id)}')">بازگردانی</button></td>
+                </tr>`
+                      )
+                      .join("")
+                  : `<tr><td colspan="3" style="color:var(--muted)">اسنپ‌شاتی ثبت نشده است.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h2>🛡️ گزارش عملیات و لاگ امنیتی (Audit Log)</h2>
+          <div style="max-height:420px;overflow-y:auto">
+            <table>
+              <thead><tr><th>عامل</th><th>عملیات</th><th>جزئیات</th></tr></thead>
+              <tbody>
+                ${
+                  auditLogs.length
+                    ? auditLogs
+                        .map(
+                          (a) => `
+                  <tr>
+                    <td><code>${escapeHtml(a.actor)}</code></td>
+                    <td style="color:var(--green)">${escapeHtml(a.action)}</td>
+                    <td style="font-size:12px">${escapeHtml(a.details)}</td>
+                  </tr>`
+                        )
+                        .join("")
+                    : `<tr><td colspan="3" style="color:var(--muted)">لاگی ثبت نشده است.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -2312,7 +2474,7 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
         defaultSni: document.getElementById('setSni').value,
         defaultPath: document.getElementById('setPath').value,
       });
-      toast(r.ok ? '✅ پورت‌ها و تنظیمات شبکه ذخیره شدند.' : '❌ خطا');
+      toast(r.ok ? '✅ پورت‌ها و تنظیمات شبکه ذخیره شدند (بکاپ خودکار ثبت شد).' : '❌ خطا');
     }
 
     async function promptWallet(userId) {
@@ -2320,6 +2482,7 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
       if (amt === null) return;
       const r = await api('/api/admin/user-action', { action: 'wallet', userId, delta: Number(amt) });
       if (r.ok) location.reload();
+      else toast('❌ ' + (r.error || 'خطا'));
     }
 
     async function resetUserSub(userId) {
@@ -2385,13 +2548,23 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
       toast(r.ok ? '✅ تنظیمات امنیتی ذخیره شد.' : '❌ خطا');
     }
 
+    async function createManualSnapshot() {
+      const r = await api('/api/admin/snapshot', { reason: 'manual_button' });
+      if (r.ok) { toast('✅ اسنپ‌شات جدید ثبت شد.'); setTimeout(() => location.reload(), 700); }
+    }
+
+    async function restoreSnapshotId(snapId) {
+      const r = await api('/api/admin/restore-snapshot', { snapId });
+      if (r.ok) { toast('✅ اسنپ‌شات بازیابی شد.'); setTimeout(() => location.reload(), 800); }
+    }
+
     async function downloadBackup() {
       const r = await fetch('/api/admin/backup');
       const data = await r.text();
       const blob = new Blob([data], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'badking-panel-backup.json';
+      a.download = 'badking-panel-v3-backup.json';
       a.click();
     }
 
@@ -2402,7 +2575,6 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
       if (r.ok) setTimeout(() => location.reload(), 900);
     }
 
-    // Initialize Studio Editor
     document.getElementById('codeEditor').value = TEMPLATES.v2ray;
     updateLineNums();
   </script>
@@ -2411,7 +2583,7 @@ function renderAdminGodDashboard({ settings, locations, plans, coupons, users, r
 }
 
 // ============================================================================
-// 11. Main Worker Router (Fetch Handler)
+// 12. Main Worker Router (Fetch Handler)
 // ============================================================================
 export default {
   async fetch(request, env, ctx) {
@@ -2451,10 +2623,13 @@ export default {
     }
 
     // ------------------------------------------------------------------------
-    // B) Public Sub-Portal User Actions (Buy from Wallet / Submit Deposit)
+    // B) Public Sub-Portal User Actions (Idempotent + Wallet Lock)
     // ------------------------------------------------------------------------
     if (url.pathname === "/api/sub-portal/buy" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
+      if (body.reqId && (await isDuplicateRequest(env, body.reqId))) {
+        return Response.json({ ok: true, deduplicated: true });
+      }
       const user = await getUserBySubToken(env, body.subToken);
       if (!user || user.banned) return Response.json({ ok: false, error: "کاربر نامعتبر است." }, { status: 403 });
 
@@ -2463,12 +2638,10 @@ export default {
       const plan = plans.find((p) => p.id === body.planId && p.active);
       if (!plan) return Response.json({ ok: false, error: "بسته یافت نشد." }, { status: 404 });
 
-      if (Number(user.walletToman || 0) < Number(plan.priceToman)) {
-        return Response.json({ ok: false, error: "موجودی کیف پول کافی نیست." }, { status: 400 });
+      const charge = await adjustUserWalletSafe(env, user.id, -Number(plan.priceToman), `web_buy:${plan.id}`);
+      if (!charge.ok) {
+        return Response.json({ ok: false, error: charge.error }, { status: 400 });
       }
-
-      user.walletToman = Number(user.walletToman) - Number(plan.priceToman);
-      await saveUserRecord(env, user);
 
       const orderId = randomId("ord");
       const generated = generateServiceConfig({
@@ -2487,12 +2660,14 @@ export default {
       userOrders.push(generated);
       await kvPutJson(env, `orders:${user.id}`, userOrders);
 
-      const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0 })) || {
+      const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0, rev: 0 })) || {
         totalSalesToman: 0,
         totalOrders: 0,
+        rev: 0,
       };
       stats.totalSalesToman += Number(plan.priceToman);
       stats.totalOrders += 1;
+      stats.rev = Number(stats.rev || 0) + 1;
       await kvPutJson(env, "stats", stats);
 
       return Response.json({ ok: true, order: generated });
@@ -2500,6 +2675,9 @@ export default {
 
     if (url.pathname === "/api/sub-portal/deposit" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
+      if (body.reqId && (await isDuplicateRequest(env, body.reqId))) {
+        return Response.json({ ok: true, deduplicated: true });
+      }
       const user = await getUserBySubToken(env, body.subToken);
       if (!user || user.banned) return Response.json({ ok: false, error: "کاربر نامعتبر است." }, { status: 403 });
 
@@ -2519,8 +2697,10 @@ export default {
         createdAt: Math.floor(Date.now() / 1000),
       });
       const rIdx = (await kvGetJson(env, "receipts:index", [])) || [];
-      rIdx.unshift(receiptId);
-      await kvPutJson(env, "receipts:index", rIdx.slice(0, 200));
+      if (!rIdx.includes(receiptId)) {
+        rIdx.unshift(receiptId);
+        await kvPutJson(env, "receipts:index", rIdx.slice(0, 200));
+      }
 
       return Response.json({ ok: true, receiptId });
     }
@@ -2594,6 +2774,7 @@ export default {
     }
 
     if (url.pathname === "/api/admin/save-settings" && request.method === "POST") {
+      await createAutoSnapshot(env, "before_save_settings");
       const body = await request.json().catch(() => ({}));
       if (body.adminUser) settings.adminUser = String(body.adminUser).trim();
       if (body.adminPass) settings.adminPassHash = await sha256Hex(body.adminPass);
@@ -2614,6 +2795,7 @@ export default {
       if (body.defaultPath) settings.defaultPath = String(body.defaultPath).trim();
 
       await kvPutJson(env, "settings", settings);
+      await appendAuditLog(env, "web_admin", "save_settings", `host=${settings.defaultHost}, port=${settings.defaultPort}`);
 
       let webhookResult = null;
       if (body.hookBot && settings.botToken) {
@@ -2623,11 +2805,13 @@ export default {
     }
 
     if (url.pathname === "/api/admin/save-templates" && request.method === "POST") {
+      await createAutoSnapshot(env, "before_save_templates");
       const body = await request.json().catch(() => ({}));
       if (body.v2ray) settings.v2rayTemplate = String(body.v2ray);
       if (body.wireguard) settings.wireguardTemplate = String(body.wireguard);
       if (body.openvpn) settings.openvpnTemplate = String(body.openvpn);
       await kvPutJson(env, "settings", settings);
+      await appendAuditLog(env, "web_admin", "save_templates", "Updated protocol templates");
       return Response.json({ ok: true });
     }
 
@@ -2654,6 +2838,7 @@ export default {
     }
 
     if (url.pathname === "/api/admin/locations" && request.method === "POST") {
+      await createAutoSnapshot(env, "before_locations_change");
       const body = await request.json().catch(() => ({}));
       let locs = (await kvGetJson(env, "locations", null)) || defaultLocations();
       if (body.action === "add") {
@@ -2677,10 +2862,12 @@ export default {
         locs = locs.filter((l) => l.id !== body.id);
       }
       await kvPutJson(env, "locations", locs);
+      await appendAuditLog(env, "web_admin", `location_${body.action}`, body.name || body.id || "");
       return Response.json({ ok: true });
     }
 
     if (url.pathname === "/api/admin/plans" && request.method === "POST") {
+      await createAutoSnapshot(env, "before_plans_change");
       const body = await request.json().catch(() => ({}));
       let plans = (await kvGetJson(env, "plans", null)) || defaultPlans();
       if (body.action === "add") {
@@ -2699,6 +2886,7 @@ export default {
         plans = plans.filter((p) => p.id !== body.id);
       }
       await kvPutJson(env, "plans", plans);
+      await appendAuditLog(env, "web_admin", `plan_${body.action}`, body.name || body.id || "");
       return Response.json({ ok: true });
     }
 
@@ -2711,6 +2899,7 @@ export default {
         usesLeft: Math.max(1, Number(body.usesLeft) || 10),
       });
       await kvPutJson(env, "coupons", coupons);
+      await appendAuditLog(env, "web_admin", "add_coupon", body.code || "");
       return Response.json({ ok: true });
     }
 
@@ -2736,6 +2925,7 @@ export default {
       const userOrders = (await kvGetJson(env, `orders:${targetUser.id}`, [])) || [];
       userOrders.push(generated);
       await kvPutJson(env, `orders:${targetUser.id}`, userOrders);
+      await appendAuditLog(env, "web_admin", "issue_service", `${targetUser.id} -> ${generated.configName}`);
 
       if (settings.botToken) {
         const subUrl = `${origin}/sub/${targetUser.subToken}`;
@@ -2750,40 +2940,73 @@ export default {
 
     if (url.pathname === "/api/admin/review-receipt" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
-      const receipt = await kvGetJson(env, `receipt:${body.id}`, null);
-      if (!receipt || receipt.status !== "pending") return Response.json({ ok: false });
+      const lockOk = await acquireActionLock(env, `receipt:${body.id}`, 12000);
+      if (!lockOk) return Response.json({ ok: false, error: "در حال پردازش" }, { status: 409 });
+      try {
+        const receipt = await kvGetJson(env, `receipt:${body.id}`, null);
+        if (!receipt || receipt.status !== "pending") return Response.json({ ok: false });
 
-      receipt.status = body.approve ? "approved" : "rejected";
-      await kvPutJson(env, `receipt:${body.id}`, receipt);
+        receipt.status = body.approve ? "approved" : "rejected";
+        await kvPutJson(env, `receipt:${body.id}`, receipt);
 
-      const targetUser = await getUserRecord(env, receipt.userId);
-      if (body.approve) {
-        targetUser.walletToman = Number(targetUser.walletToman || 0) + Number(receipt.amountToman || 0);
-        await saveUserRecord(env, targetUser);
+        const targetUser = await getUserRecord(env, receipt.userId);
+        if (body.approve) {
+          await adjustUserWalletSafe(env, targetUser.id, Number(receipt.amountToman || 0), `web_receipt:${receipt.id}`);
+        }
+        await appendAuditLog(env, "web_admin", body.approve ? "approve_receipt" : "reject_receipt", `${receipt.id} -> ${targetUser.id}`);
+        if (settings.botToken) {
+          await botCall(settings, "sendMessage", {
+            chat_id: targetUser.id,
+            text: body.approve
+              ? `✅ رسید \`${receipt.id}\` تایید شد و **${formatToman(receipt.amountToman)}** به کیف پول شما اضافه شد.`
+              : `❌ رسید \`${receipt.id}\` توسط مدیریت رد شد.`,
+          });
+        }
+        return Response.json({ ok: true });
+      } finally {
+        await releaseActionLock(env, `receipt:${body.id}`);
       }
-      if (settings.botToken) {
-        await botCall(settings, "sendMessage", {
-          chat_id: targetUser.id,
-          text: body.approve
-            ? `✅ رسید \`${receipt.id}\` تایید شد و **${formatToman(receipt.amountToman)}** به کیف پول شما اضافه شد.`
-            : `❌ رسید \`${receipt.id}\` توسط مدیریت رد شد.`,
-        });
-      }
-      return Response.json({ ok: true });
     }
 
     if (url.pathname === "/api/admin/user-action" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
-      const u = await getUserRecord(env, body.userId);
       if (body.action === "wallet") {
-        u.walletToman = Math.max(0, Number(u.walletToman || 0) + Number(body.delta || 0));
-      } else if (body.action === "reset_sub") {
+        const adj = await adjustUserWalletSafe(env, body.userId, Number(body.delta || 0), `web_admin:${body.delta}`);
+        if (!adj.ok) return Response.json({ ok: false, error: adj.error }, { status: 400 });
+        await appendAuditLog(env, "web_admin", "wallet_edit", `${body.userId} (${body.delta})`);
+        return Response.json({ ok: true });
+      }
+      const u = await getUserRecord(env, body.userId);
+      if (body.action === "reset_sub") {
         if (u.subToken) await kvDel(env, `subtoken:${u.subToken}`);
         u.subToken = randomId("sub");
+        await appendAuditLog(env, "web_admin", "reset_sub", u.id);
       } else if (body.action === "toggle_ban") {
         u.banned = !u.banned;
+        await appendAuditLog(env, "web_admin", "toggle_ban", `${u.id} -> banned=${u.banned}`);
       }
       await saveUserRecord(env, u);
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === "/api/admin/snapshot" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const snap = await createAutoSnapshot(env, body.reason || "manual");
+      await appendAuditLog(env, "web_admin", "create_snapshot", snap.id);
+      return Response.json({ ok: true, id: snap.id });
+    }
+
+    if (url.pathname === "/api/admin/restore-snapshot" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const snaps = (await kvGetJson(env, "snapshots:list", [])) || [];
+      const found = snaps.find((s) => s.id === body.snapId);
+      if (!found || !found.data) return Response.json({ ok: false, error: "اسنپ‌شات یافت نشد." }, { status: 404 });
+      await createAutoSnapshot(env, "before_restore_snapshot");
+      if (found.data.settings) await kvPutJson(env, "settings", found.data.settings);
+      if (found.data.locations) await kvPutJson(env, "locations", found.data.locations);
+      if (found.data.plans) await kvPutJson(env, "plans", found.data.plans);
+      if (found.data.coupons) await kvPutJson(env, "coupons", found.data.coupons);
+      await appendAuditLog(env, "web_admin", "restore_snapshot", found.id);
       return Response.json({ ok: true });
     }
 
@@ -2795,6 +3018,7 @@ export default {
     }
 
     if (url.pathname === "/api/admin/restore" && request.method === "POST") {
+      await createAutoSnapshot(env, "before_json_restore");
       const body = await request.json().catch(() => ({}));
       try {
         const parsed = JSON.parse(body.raw || "{}");
@@ -2802,8 +3026,9 @@ export default {
         if (parsed.locations) await kvPutJson(env, "locations", parsed.locations);
         if (parsed.plans) await kvPutJson(env, "plans", parsed.plans);
         if (parsed.coupons) await kvPutJson(env, "coupons", parsed.coupons);
+        await appendAuditLog(env, "web_admin", "restore_json", "Restored from JSON");
         return Response.json({ ok: true });
-      } catch (e) {
+      } catch {
         return Response.json({ ok: false, error: "JSON نامعتبر است." }, { status: 400 });
       }
     }
@@ -2812,10 +3037,13 @@ export default {
     const locations = (await kvGetJson(env, "locations", null)) || defaultLocations();
     const plans = (await kvGetJson(env, "plans", null)) || defaultPlans();
     const coupons = (await kvGetJson(env, "coupons", [])) || [];
-    const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0 })) || {
+    const stats = (await kvGetJson(env, "stats", { totalSalesToman: 0, totalOrders: 0, rev: 0 })) || {
       totalSalesToman: 0,
       totalOrders: 0,
+      rev: 0,
     };
+    const snapshots = (await kvGetJson(env, "snapshots:list", [])) || [];
+    const auditLogs = (await kvGetJson(env, "audit:logs", [])) || [];
     const usersIdx = (await kvGetJson(env, "users:index", [])) || [];
     const users = [];
     for (const uid of usersIdx.slice(0, 100)) {
@@ -2830,7 +3058,7 @@ export default {
     }
 
     return new Response(
-      renderAdminGodDashboard({ settings, locations, plans, coupons, users, receipts, stats, origin }),
+      renderAdminGodDashboard({ settings, locations, plans, coupons, users, receipts, stats, snapshots, auditLogs, origin }),
       { headers: { "Content-Type": "text/html; charset=utf-8" } }
     );
   },
