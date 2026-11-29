@@ -1,0 +1,8 @@
+name = "badking-panel"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+# یک KV Namespace رایگان در داشبورد کلادفلر بسازید و آیدی آن را جایگزین کنید:
+[[kv_namespaces]]
+binding = "BADKING_KV"
+id = "YOUR_FREE_CLOUDFLARE_KV_NAMESPACE_ID"
