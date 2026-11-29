@@ -1,4 +1,4 @@
-# 👑 BAD_KING All-in-One God Cloudflare Panel, Multi-Location Engine & Sales Bot
+# BAD_KING All-in-One God Cloudflare Panel, Multi-Location Engine & Sales Bot
 
 [![Developer](https://img.shields.io/badge/Developer-Danial%20Shahraki%20(BAD__KING)-00ffc8?style=for-the-badge)](https://github.com/badking-daniyal)
 [![Website](https://img.shields.io/badge/Website-badking.ir-8338ec?style=for-the-badge)](https://badking.ir)
@@ -10,13 +10,12 @@
 
 ## 👨‍💻 توسعه‌دهنده و سازنده (Developer & Creator)
 
-- **نام و لقب:** دانیال شهرکی (`◆ BAD_KING ◆`)
-- **گیت‌هاب رسمی:** [github.com/badking-daniyal](https://github.com/badking-daniyal)
+ دانیال شهرکی (`◆ BAD_KING ◆`)
 - **وب‌سایت و پشتیبانی:** [badking.ir](https://badking.ir)
 
 ---
 
-## ✨ امکانات کلیدی و قابلیت‌های گاد
+## امکانات کلیدی و قابلیت‌های گاد
 
 1. **پنل وب گرافیکی و امن (Admin God Dashboard):**
    - سیستم ورود امن با نشست `HttpOnly` (نام کاربری و رمز پیش‌فرض اولیه: `admin` / `admin` — بلافاصله از داخل پنل قابل تغییر است).
